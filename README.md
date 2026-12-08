@@ -127,8 +127,9 @@ GitHub Issues                     Issue-Pilot（本地进程）
 **Headless 模式** — 后台运行，输出结构化 JSON 日志：
 
 ```bash
-issue-pilot                          # 自动查找 WORKFLOW.md
-issue-pilot /path/to/WORKFLOW.md     # 指定 Workflow 文件
+issue-pilot                          # 自动查找 workflows/ 或 WORKFLOW.md
+issue-pilot /path/to/WORKFLOW.md     # 指定单个 Workflow 文件
+issue-pilot /path/to/workflows/      # 指定 Workflow 目录（多 Workflow 模式）
 ```
 
 **TUI 模式** — 交互式终端仪表盘：
@@ -137,13 +138,41 @@ issue-pilot /path/to/WORKFLOW.md     # 指定 Workflow 文件
 issue-pilot-tui
 ```
 
-## Workflow 文件查找顺序
+## Workflow 查找顺序
 
 ```
-1. 命令行参数指定的路径
-2. 当前目录 ./WORKFLOW.md
-3. 全局目录 ~/.issue-pilot/WORKFLOW.md
+1. 命令行参数指定的路径（文件或目录）
+2. 当前目录 ./workflows/
+3. 当前目录 ./WORKFLOW.md
+4. 全局目录 ~/.issue-pilot/workflows/
+5. 全局目录 ~/.issue-pilot/WORKFLOW.md
 ```
+
+## 多 Workflow 模式
+
+将多个 Workflow 文件放入 `workflows/` 目录，每个文件通过不同的 `ready_label` 触发：
+
+```
+~/.issue-pilot/
+  workflows/
+    qa.md          # ready_label: "pilot:qa"
+    fix.md         # ready_label: "pilot:fix"
+    impl.md        # ready_label: "pilot:impl"
+```
+
+Issue-Pilot 启动时会加载目录中所有 `.md` 文件，根据 Issue 上的标签自动匹配对应的 Workflow。
+
+可以从内置示例快速开始：
+
+```bash
+cp -r node_modules/issue-pilot/workflows.example ~/.issue-pilot/workflows
+# 或从源码
+cp -r workflows.example ~/.issue-pilot/workflows
+```
+
+然后编辑每个文件中的 `repo_owner`、`repo_name`、`working_dir` 即可。
+
+**约束**：同一目录下的所有 Workflow 必须指向同一个仓库（相同的 `repo_owner`、`repo_name`、`working_dir`），且 `ready_label` 不能重复。
 
 ## 配置参考
 
@@ -206,11 +235,11 @@ npm run dev         # 开发模式（文件变更自动重启）
 
 ## 路线图
 
-### v1.0 — 单 Workflow 调度（当前）
+### v1.0 — 单 Workflow 调度
 
 单个 Workflow 文件，单一标签触发，适用于 Issue 分析、回复等场景。
 
-### v1.1 — 多 Workflow 调度
+### v1.1 — 多 Workflow 调度（当前）
 
 支持 `workflows/` 目录，不同标签触发不同 Workflow。内置常用模板：
 

@@ -1,6 +1,6 @@
 {
   "name": "issue-pilot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A local AI task scheduler that watches GitHub Issues and dispatches Claude Code to handle them automatically",
   "keywords": [
     "ai",
@@ -12,6 +12,9 @@
   ],
   "author": "zhuaijun",
   "license": "MIT",
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/xazaj/issue-pilot.git"
@@ -29,6 +32,7 @@
   "files": [
     "dist",
     "WORKFLOW.example.md",
+    "workflows.example",
     "README.md",
     "README.en.md",
     "LICENSE"
@@ -61,5 +65,11 @@
     "@types/react": "^19.2.14",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
+  },
+  "packageManager": "pnpm@10.33.4",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

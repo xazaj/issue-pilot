@@ -1,17 +1,24 @@
 import type { Logger } from "pino";
+import type { Workflow } from "./config.js";
 import type { GitHubIssue } from "./github.js";
 import type { RunTaskResult, TokenUsage } from "./runner.js";
 
 interface DispatcherOptions {
   logger: Logger;
-  runTask: (issue: GitHubIssue) => Promise<RunTaskResult>;
+  runTask: (issue: GitHubIssue, workflow: Workflow) => Promise<RunTaskResult>;
   terminateCurrentProcess?: () => Promise<void>;
   getRunningTokens?: () => TokenUsage;
   shutdownTimeoutMs?: number;
 }
 
+interface PendingTask {
+  issue: GitHubIssue;
+  workflow: Workflow;
+}
+
 interface RunningTask {
   issue: GitHubIssue;
+  workflow: Workflow;
   startedAt: Date;
   completion: Promise<void>;
 }
@@ -27,25 +34,25 @@ function sleep(ms: number): Promise<void> {
 
 export class Dispatcher {
   private readonly logger: Logger;
-  private readonly runTask: (issue: GitHubIssue) => Promise<RunTaskResult>;
+  private readonly runTaskFn: (issue: GitHubIssue, workflow: Workflow) => Promise<RunTaskResult>;
   private readonly terminateCurrentProcess?: () => Promise<void>;
   private readonly getRunningTokensFn?: () => TokenUsage;
   private readonly shutdownTimeoutMs: number;
   private current: RunningTask | null = null;
-  private pending: GitHubIssue[] = [];
+  private pending: PendingTask[] = [];
   private accepting = true;
   private shutdownPromise: Promise<void> | null = null;
 
   constructor(options: DispatcherOptions) {
     this.logger = options.logger.child({ module: "dispatcher" });
-    this.runTask = options.runTask;
+    this.runTaskFn = options.runTask;
     this.terminateCurrentProcess = options.terminateCurrentProcess;
     this.getRunningTokensFn = options.getRunningTokens;
     this.shutdownTimeoutMs =
       options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   }
 
-  submit(issue: GitHubIssue): boolean {
+  submit(issue: GitHubIssue, workflow: Workflow): boolean {
     if (!this.accepting) {
       this.logger.warn(
         { issue: issue.number },
@@ -63,13 +70,13 @@ export class Dispatcher {
     }
 
     if (!this.current) {
-      this.startTask(issue);
+      this.startTask(issue, workflow);
       return true;
     }
 
-    this.pending.push(issue);
+    this.pending.push({ issue, workflow });
     this.logger.info(
-      { issue: issue.number, pending: this.pending.length },
+      { issue: issue.number, workflow: workflow.name, pending: this.pending.length },
       "task enqueued"
     );
     return true;
@@ -79,7 +86,7 @@ export class Dispatcher {
     if (this.current?.issue.number === issueNumber) {
       return true;
     }
-    if (this.pending.some((issue) => issue.number === issueNumber)) {
+    if (this.pending.some((pt) => pt.issue.number === issueNumber)) {
       return true;
     }
     return false;
@@ -89,13 +96,17 @@ export class Dispatcher {
     return this.current?.issue.number ?? null;
   }
 
-  getCurrentTask(): { issue: GitHubIssue; startedAt: Date } | null {
+  getCurrentTask(): { issue: GitHubIssue; startedAt: Date; workflowName: string } | null {
     if (!this.current) return null;
-    return { issue: this.current.issue, startedAt: this.current.startedAt };
+    return {
+      issue: this.current.issue,
+      startedAt: this.current.startedAt,
+      workflowName: this.current.workflow.name
+    };
   }
 
   getPendingIssues(): GitHubIssue[] {
-    return [...this.pending];
+    return this.pending.map((pt) => pt.issue);
   }
 
   getRunningTokens(): TokenUsage | null {
@@ -104,7 +115,7 @@ export class Dispatcher {
   }
 
   getPendingIssueNumbers(): number[] {
-    return this.pending.map((issue) => issue.number);
+    return this.pending.map((pt) => pt.issue.number);
   }
 
   getPendingCount(): number {
@@ -120,11 +131,11 @@ export class Dispatcher {
     return this.shutdownPromise;
   }
 
-  private startTask(issue: GitHubIssue): void {
-    const issueLog = this.logger.child({ issue: issue.number });
+  private startTask(issue: GitHubIssue, workflow: Workflow): void {
+    const issueLog = this.logger.child({ issue: issue.number, workflow: workflow.name });
     issueLog.info({ pending: this.pending.length }, "task started");
 
-    const completion = this.executeTask(issue, issueLog).finally(() => {
+    const completion = this.executeTask(issue, workflow, issueLog).finally(() => {
       if (this.current?.issue.number === issue.number) {
         this.current = null;
       }
@@ -136,14 +147,15 @@ export class Dispatcher {
 
     this.current = {
       issue,
+      workflow,
       startedAt: new Date(),
       completion
     };
   }
 
-  private async executeTask(issue: GitHubIssue, issueLog: Logger): Promise<void> {
+  private async executeTask(issue: GitHubIssue, workflow: Workflow, issueLog: Logger): Promise<void> {
     try {
-      const result = await this.runTask(issue);
+      const result = await this.runTaskFn(issue, workflow);
       issueLog.info(
         {
           status: result.status,
@@ -174,7 +186,7 @@ export class Dispatcher {
       return;
     }
 
-    this.startTask(next);
+    this.startTask(next.issue, next.workflow);
   }
 
   private async doShutdown(): Promise<void> {

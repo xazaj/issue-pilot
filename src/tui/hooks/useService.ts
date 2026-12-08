@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { loadConfig } from "../../config.js";
+import { loadWorkflows } from "../../config.js";
+import type { Workflow } from "../../config.js";
+import type { WorkflowSource } from "../../resolve.js";
 import { ClaudeExecutor } from "../../claude-executor.js";
 import { Dispatcher } from "../../dispatcher.js";
 import { GitHubClient } from "../../github.js";
@@ -38,7 +40,7 @@ function createDest(buf: LogBuffer): Writable {
 
 export const MODELS = ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001"];
 
-export function useService(workflowPath: string) {
+export function useService(workflowSource: WorkflowSource) {
   const logBuf = useRef(new LogBuffer(200));
   const histRef = useRef(new HistoryStore());
   const svc = useRef<SvcRefs>({ reconciler: null, dispatcher: null, runner: null, executor: null });
@@ -47,12 +49,13 @@ export function useService(workflowPath: string) {
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [stats, setStats] = useState<HistoryStats>(histRef.current.getStats());
   const [recent, setRecent] = useState<HistoryEntry[]>(histRef.current.getRecent(RECENT_COUNT));
-  const [curTask, setCurTask] = useState<{ issue: GitHubIssue; startedAt: Date } | null>(null);
+  const [curTask, setCurTask] = useState<{ issue: GitHubIssue; startedAt: Date; workflowName: string } | null>(null);
   const [pending, setPending] = useState<GitHubIssue[]>([]);
   const [liveTokens, setLiveTokens] = useState<TokenUsage | null>(null);
   const [cfgErr, setCfgErr] = useState<string | null>(null);
+  const [workflowNames, setWorkflowNames] = useState<string[]>([]);
   const [modelIdx, setModelIdx] = useState(() => {
-    try { const { config } = loadConfig(workflowPath); const i = MODELS.indexOf(config.model); return i >= 0 ? i : 0; }
+    try { const workflows = loadWorkflows(workflowSource); const i = MODELS.indexOf(workflows[0]!.config.model); return i >= 0 ? i : 0; }
     catch { return 0; }
   });
 
@@ -74,15 +77,18 @@ export function useService(workflowPath: string) {
 
   const startService = useCallback(() => {
     try {
-      const { config, template } = loadConfig(workflowPath);
+      const workflows = loadWorkflows(workflowSource);
+      const baseConfig = workflows[0]!.config;
+      setWorkflowNames(workflows.map((w) => w.name));
+
       const dest = createDest(logBuf.current);
-      const logger = createLogger(config.log_level, dest);
-      const github = new GitHubClient({ repoOwner: config.repo_owner, repoName: config.repo_name, assignee: config.assignee });
-      const executor = new ClaudeExecutor({ model: activeModel, claudeCommand: config.claude_command !== "claude" ? config.claude_command : undefined });
-      const runner = new Runner({ config, template, githubClient: github, executor, logger });
+      const logger = createLogger(baseConfig.log_level, dest);
+      const github = new GitHubClient({ repoOwner: baseConfig.repo_owner, repoName: baseConfig.repo_name, assignee: baseConfig.assignee });
+      const executor = new ClaudeExecutor({ model: activeModel, claudeCommand: baseConfig.claude_command !== "claude" ? baseConfig.claude_command : undefined });
+      const runner = new Runner({ githubClient: github, executor, logger });
       const hist = histRef.current;
-      const wrappedRun = async (issue: GitHubIssue): Promise<RunTaskResult> => {
-        const result = await runner.runTask(issue);
+      const wrappedRun = async (issue: GitHubIssue, workflow: Workflow): Promise<RunTaskResult> => {
+        const result = await runner.runTask(issue, workflow);
         if (result.status !== "skipped") {
           hist.append({ issue: result.issueNumber, title: issue.title, status: result.status, durationMs: result.durationMs, tokensIn: result.totalTokens.input, tokensOut: result.totalTokens.output, at: new Date().toISOString() });
           setStats(hist.getStats());
@@ -91,14 +97,14 @@ export function useService(workflowPath: string) {
         return result;
       };
       const dispatcher = new Dispatcher({ logger, runTask: wrappedRun, terminateCurrentProcess: () => runner.terminateCurrentProcess(), getRunningTokens: () => runner.getRunningTokens() });
-      const reconciler = new Reconciler({ config, githubClient: github, dispatcher, logger });
+      const reconciler = new Reconciler({ workflows, githubClient: github, dispatcher, logger });
       svc.current = { reconciler, dispatcher, runner, executor };
       reconciler.start();
       setRunning(true);
       setStartedAt(Date.now());
       setCfgErr(null);
     } catch (e) { setCfgErr((e as Error).message); }
-  }, [workflowPath, activeModel]);
+  }, [workflowSource, activeModel]);
 
   const stopService = useCallback(async () => {
     setRunning(false); setStartedAt(null); setCurTask(null); setPending([]); setLiveTokens(null);
@@ -134,6 +140,7 @@ export function useService(workflowPath: string) {
     cfgErr,
     modelIdx,
     activeModel,
+    workflowNames,
     startService,
     stopService,
     cycleModel,

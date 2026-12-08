@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Box, useInput, useApp } from "ink";
 import { useScreenSize } from "fullscreen-ink";
 import { themes, loadThemeIndex, saveThemeIndex } from "./theme.js";
-import { loadConfig } from "../config.js";
+import { loadWorkflows } from "../config.js";
+import type { WorkflowSource } from "../resolve.js";
 import { fmtDur, BOX } from "./text-utils.js";
 import { useService } from "./hooks/useService.js";
 import { useLogStream } from "./hooks/useLogStream.js";
@@ -34,7 +35,7 @@ const MIN_TABLE_ENTRIES = 3;
 const MIN_LOG_LINES = 1;
 const MAX_LOG_LINES = 3;
 
-export default function App({ workflowPath }: { workflowPath: string }) {
+export default function App({ workflowSource }: { workflowSource: WorkflowSource }) {
   const { exit } = useApp();
   const { width: termW, height: termH } = useScreenSize();
   const COLS = Math.max(80, termW);
@@ -52,7 +53,7 @@ export default function App({ workflowPath }: { workflowPath: string }) {
   const t = themes[themeIdx]!;
 
   // ---- Service ----
-  const svc = useService(workflowPath);
+  const svc = useService(workflowSource);
 
   // ---- Logs ----
   const logStream = useLogStream(svc.logBuf);
@@ -116,9 +117,10 @@ export default function App({ workflowPath }: { workflowPath: string }) {
   void tick;
   const uptime = svc.startedAt ? fmtDur(Date.now() - svc.startedAt) : "--";
   let timeoutMs = 30 * 60 * 1000;
-  let repo = workflowPath, timeoutStr = "30m";
+  let repo = workflowSource.path, timeoutStr = "30m";
   try {
-    const { config } = loadConfig(workflowPath);
+    const workflows = loadWorkflows(workflowSource);
+    const config = workflows[0]!.config;
     timeoutMs = config.task_timeout_minutes * 60 * 1000;
     repo = `${config.repo_owner}/${config.repo_name}`;
     timeoutStr = `${config.task_timeout_minutes}m`;

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { loadEnv, resolveWorkflowPath } from "./resolve.js";
+import { loadEnv, resolveWorkflowSource } from "./resolve.js";
 
 loadEnv();
 
@@ -34,9 +34,9 @@ setTerminalDefaultBg(initTheme.bg);
 
 // ---- Start app ----
 
-const workflowPath = resolveWorkflowPath(process.argv[2]);
+const workflowSource = resolveWorkflowSource(process.argv[2]);
 
-const ink = withFullScreen(<App workflowPath={workflowPath} />, {
+const ink = withFullScreen(<App workflowSource={workflowSource} />, {
   exitOnCtrlC: false,
 });
 

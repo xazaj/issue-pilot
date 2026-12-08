@@ -127,8 +127,9 @@ Why polling over webhooks? This is a local tool — no public IP for webhook del
 **Headless** — background execution with structured JSON logs:
 
 ```bash
-issue-pilot                          # auto-discovers WORKFLOW.md
-issue-pilot /path/to/WORKFLOW.md     # specify workflow file
+issue-pilot                          # auto-discovers workflows/ or WORKFLOW.md
+issue-pilot /path/to/WORKFLOW.md     # specify single workflow file
+issue-pilot /path/to/workflows/      # specify workflows directory (multi-workflow mode)
 ```
 
 **TUI** — interactive terminal dashboard:
@@ -137,13 +138,41 @@ issue-pilot /path/to/WORKFLOW.md     # specify workflow file
 issue-pilot-tui
 ```
 
-## Workflow File Lookup
+## Workflow Lookup
 
 ```
-1. CLI argument path
-2. ./WORKFLOW.md (current directory)
-3. ~/.issue-pilot/WORKFLOW.md (global default)
+1. CLI argument (file or directory)
+2. ./workflows/ (current directory)
+3. ./WORKFLOW.md (current directory)
+4. ~/.issue-pilot/workflows/ (global default)
+5. ~/.issue-pilot/WORKFLOW.md (global default)
 ```
+
+## Multi-Workflow Mode
+
+Place multiple workflow files in a `workflows/` directory, each with a different `ready_label`:
+
+```
+~/.issue-pilot/
+  workflows/
+    qa.md          # ready_label: "pilot:qa"
+    fix.md         # ready_label: "pilot:fix"
+    impl.md        # ready_label: "pilot:impl"
+```
+
+Issue-Pilot loads all `.md` files from the directory on startup and automatically routes issues to the matching workflow based on their labels.
+
+Quick start from built-in examples:
+
+```bash
+cp -r node_modules/issue-pilot/workflows.example ~/.issue-pilot/workflows
+# or from source
+cp -r workflows.example ~/.issue-pilot/workflows
+```
+
+Then edit `repo_owner`, `repo_name`, and `working_dir` in each file.
+
+**Constraints**: All workflows in the same directory must target the same repository (same `repo_owner`, `repo_name`, `working_dir`), and each `ready_label` must be unique.
 
 ## Configuration Reference
 
@@ -206,11 +235,11 @@ npm run dev         # Dev mode (auto-restart on changes)
 
 ## Roadmap
 
-### v1.0 — Single Workflow (current)
+### v1.0 — Single Workflow
 
 One workflow file, one trigger label. Suitable for issue analysis and commenting.
 
-### v1.1 — Multi-Workflow Dispatch
+### v1.1 — Multi-Workflow Dispatch (current)
 
 Support a `workflows/` directory with label-based routing. Ships with built-in templates:
 

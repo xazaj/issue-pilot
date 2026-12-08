@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { Config } from "./config.js";
+import type { Workflow } from "./config.js";
 import type { AgentExecutor, TokenUsage } from "./executor.js";
 import { addTokens, zeroTokens } from "./executor.js";
 import type { GitHubClient, GitHubIssue } from "./github.js";
@@ -18,16 +18,12 @@ export interface RunTaskResult {
 }
 
 interface RunnerOptions {
-  config: Config;
-  template: string;
   githubClient: GitHubClient;
   executor: AgentExecutor;
   logger: Logger;
 }
 
 export class Runner {
-  private readonly config: Config;
-  private readonly template: string;
   private readonly githubClient: GitHubClient;
   private readonly executor: AgentExecutor;
   private readonly logger: Logger;
@@ -35,8 +31,6 @@ export class Runner {
   private runningTokens: TokenUsage = zeroTokens();
 
   constructor(options: RunnerOptions) {
-    this.config = options.config;
-    this.template = options.template;
     this.githubClient = options.githubClient;
     this.executor = options.executor;
     this.logger = options.logger.child({ module: "runner" });
@@ -50,8 +44,9 @@ export class Runner {
     this.executor.abort();
   }
 
-  async runTask(issue: GitHubIssue): Promise<RunTaskResult> {
-    const issueLog = this.logger.child({ issue: issue.number });
+  async runTask(issue: GitHubIssue, workflow: Workflow): Promise<RunTaskResult> {
+    const { config, template } = workflow;
+    const issueLog = this.logger.child({ issue: issue.number, workflow: workflow.name });
     const startedAt = Date.now();
     let outerTurns = 0;
     let sessionId: string | undefined;
@@ -65,22 +60,27 @@ export class Runner {
     this.runningTokens = zeroTokens();
     let taskTimeoutHandle: NodeJS.Timeout | undefined;
 
+    // Set the executor model to this workflow's model
+    if ("setModel" in this.executor && typeof this.executor.setModel === "function") {
+      this.executor.setModel(config.model);
+    }
+
     try {
       // --- Claim or resume ---
       const hasReady = await this.githubClient.hasLabel(
         issue.number,
-        this.config.ready_label
+        config.ready_label
       );
       const hasInProgress = await this.githubClient.hasLabel(
         issue.number,
-        this.config.in_progress_label
+        config.in_progress_label
       );
 
       if (hasReady) {
         claimed = await this.githubClient.claimIssue(
           issue.number,
-          this.config.ready_label,
-          this.config.in_progress_label
+          config.ready_label,
+          config.in_progress_label
         );
         if (!claimed) {
           issueLog.info("issue claim failed, ready label was removed concurrently");
@@ -109,14 +109,14 @@ export class Runner {
       }
 
       // --- Task timeout ---
-      const taskTimeoutMs = this.config.task_timeout_minutes * 60 * 1000;
+      const taskTimeoutMs = config.task_timeout_minutes * 60 * 1000;
       taskTimeoutHandle = setTimeout(() => {
         issueLog.error({ timeout_ms: taskTimeoutMs }, "task timeout triggered");
         taskAc.abort();
       }, taskTimeoutMs);
 
       // --- Outer turn loop ---
-      while (outerTurns < this.config.max_outer_turns) {
+      while (outerTurns < config.max_outer_turns) {
         if (taskAc.signal.aborted) {
           reason = "task_timeout";
           break;
@@ -126,17 +126,17 @@ export class Runner {
         const prompt =
           outerTurns === 1
             ? renderFirstTurn(
-                this.template,
+                template,
                 buildTemplateView(
                   issue,
-                  this.config as unknown as Record<string, unknown>
+                  config as unknown as Record<string, unknown>
                 )
               )
             : renderContinuation(
                 issue.number,
                 outerTurns,
-                this.config.max_outer_turns,
-                this.config.in_progress_label
+                config.max_outer_turns,
+                config.in_progress_label
               );
 
         issueLog.info(
@@ -146,8 +146,8 @@ export class Runner {
 
         const round = await this.executor.executeRound({
           prompt,
-          workingDir: this.config.working_dir,
-          maxTurns: this.config.claude_max_turns,
+          workingDir: config.working_dir,
+          maxTurns: config.claude_max_turns,
           continueSession: outerTurns > 1,
           abortSignal: taskAc.signal,
           logger: issueLog,
@@ -193,7 +193,7 @@ export class Runner {
         try {
           await this.githubClient.removeAssignee(
             issue.number,
-            this.config.assignee
+            config.assignee
           );
         } catch (removeError) {
           issueLog.error({ err: removeError }, "failed to remove assignee after success");
@@ -202,13 +202,14 @@ export class Runner {
         try {
           await this.githubClient.failIssue(
             issue.number,
-            this.config.in_progress_label,
-            this.config.failed_label
+            config.in_progress_label,
+            config.failed_label
           );
           await this.githubClient.addComment(
             issue.number,
             [
               "Issue-Pilot task failed.",
+              `- workflow: ${workflow.name}`,
               `- reason: ${reason}`,
               `- executor: ${this.executor.name}`,
               `- outer turns: ${outerTurns}`,
@@ -248,12 +249,12 @@ export class Runner {
         try {
           await this.githubClient.failIssue(
             issue.number,
-            this.config.in_progress_label,
-            this.config.failed_label
+            config.in_progress_label,
+            config.failed_label
           );
           await this.githubClient.addComment(
             issue.number,
-            `Issue-Pilot task crashed.\n- reason: ${message}`
+            `Issue-Pilot task crashed.\n- workflow: ${workflow.name}\n- reason: ${message}`
           );
         } catch (reportError) {
           issueLog.error({ err: reportError }, "failed to report runner crash");

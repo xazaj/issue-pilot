@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { loadEnv, resolveWorkflowPath } from "./resolve.js";
+import { loadEnv, resolveWorkflowSource } from "./resolve.js";
 
 loadEnv();
 
-import { loadConfig } from "./config.js";
+import { loadWorkflows } from "./config.js";
 import { ClaudeExecutor } from "./claude-executor.js";
 import { Dispatcher } from "./dispatcher.js";
 import { GitHubClient } from "./github.js";
@@ -12,37 +12,39 @@ import { Reconciler } from "./reconciler.js";
 import { Runner } from "./runner.js";
 
 async function main() {
-  const workflowPath = resolveWorkflowPath(process.argv[2]);
-  const { config, template } = loadConfig(workflowPath);
+  const source = resolveWorkflowSource(process.argv[2]);
+  const workflows = loadWorkflows(source);
+  const baseConfig = workflows[0]!.config;
 
-  const logger = createLogger(config.log_level);
+  const logger = createLogger(baseConfig.log_level);
   const log = createModuleLogger(logger, "index");
 
   log.info(
     {
-      workflow_path: workflowPath,
-      config,
-      template_preview: template.slice(0, 200)
+      source,
+      workflows: workflows.map((w) => ({
+        name: w.name,
+        trigger_label: w.config.ready_label,
+        template_preview: w.template.slice(0, 200)
+      }))
     },
-    "workflow loaded"
+    "workflows loaded"
   );
 
   const github = new GitHubClient({
-    repoOwner: config.repo_owner,
-    repoName: config.repo_name,
-    assignee: config.assignee
+    repoOwner: baseConfig.repo_owner,
+    repoName: baseConfig.repo_name,
+    assignee: baseConfig.assignee
   });
 
   const executor = new ClaudeExecutor({
-    model: config.model,
-    claudeCommand: config.claude_command !== "claude"
-      ? config.claude_command
+    model: baseConfig.model,
+    claudeCommand: baseConfig.claude_command !== "claude"
+      ? baseConfig.claude_command
       : undefined
   });
 
   const runner = new Runner({
-    config,
-    template,
     githubClient: github,
     executor,
     logger
@@ -50,13 +52,13 @@ async function main() {
 
   const dispatcher = new Dispatcher({
     logger,
-    runTask: (issue) => runner.runTask(issue),
+    runTask: (issue, workflow) => runner.runTask(issue, workflow),
     terminateCurrentProcess: () => runner.terminateCurrentProcess(),
     getRunningTokens: () => runner.getRunningTokens()
   });
 
   const reconciler = new Reconciler({
-    config,
+    workflows,
     githubClient: github,
     dispatcher,
     logger
@@ -91,7 +93,14 @@ async function main() {
   });
 
   reconciler.start();
-  log.info({ executor: executor.name }, "issue-pilot started");
+  log.info(
+    {
+      executor: executor.name,
+      workflow_count: workflows.length,
+      trigger_labels: workflows.map((w) => w.config.ready_label)
+    },
+    "issue-pilot started"
+  );
 }
 
 try {

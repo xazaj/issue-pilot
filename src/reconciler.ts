@@ -1,10 +1,10 @@
 import type { Logger } from "pino";
-import type { Config } from "./config.js";
+import type { Workflow } from "./config.js";
 import type { Dispatcher } from "./dispatcher.js";
 import type { GitHubClient, GitHubIssue } from "./github.js";
 
 interface ReconcilerOptions {
-  config: Config;
+  workflows: Workflow[];
   githubClient: GitHubClient;
   dispatcher: Dispatcher;
   logger: Logger;
@@ -13,32 +13,35 @@ interface ReconcilerOptions {
 const IDLE_INTERVAL_MS = 60_000;
 const BUSY_INTERVAL_MS = 120_000;
 
-function mergeIssue(base: GitHubIssue, incoming: GitHubIssue): GitHubIssue {
-  return {
-    number: base.number,
-    title: base.title || incoming.title,
-    body: base.body || incoming.body,
-    labels: Array.from(new Set([...base.labels, ...incoming.labels])),
-    assignees: Array.from(new Set([...base.assignees, ...incoming.assignees])),
-    url: base.url || incoming.url
-  };
-}
-
 export class Reconciler {
-  private readonly config: Config;
+  private readonly workflows: Workflow[];
+  private readonly triggerMap: Map<string, Workflow>;
+  private readonly inProgressLabels: Set<string>;
+  private readonly defaultWorkflow: Workflow;
   private readonly githubClient: GitHubClient;
   private readonly dispatcher: Dispatcher;
   private readonly logger: Logger;
   private timer: NodeJS.Timeout | null = null;
   private inFlightScan: Promise<void> | null = null;
   private started = false;
-  private previousCurrentIssue: number | null = null;
 
   constructor(options: ReconcilerOptions) {
-    this.config = options.config;
+    this.workflows = options.workflows;
     this.githubClient = options.githubClient;
     this.dispatcher = options.dispatcher;
     this.logger = options.logger.child({ module: "reconciler" });
+    this.defaultWorkflow = this.workflows[0]!;
+
+    // Build trigger label → workflow map
+    this.triggerMap = new Map();
+    for (const w of this.workflows) {
+      this.triggerMap.set(w.config.ready_label, w);
+    }
+
+    // Collect all in-progress labels
+    this.inProgressLabels = new Set(
+      this.workflows.map((w) => w.config.in_progress_label)
+    );
   }
 
   start(): void {
@@ -47,11 +50,13 @@ export class Reconciler {
     }
 
     this.started = true;
+    const triggerLabels = this.workflows.map((w) => w.config.ready_label);
     this.logger.info(
       {
-        ready_label: this.config.ready_label,
-        in_progress_label: this.config.in_progress_label,
-        poll_interval_s: this.config.poll_interval
+        workflows: this.workflows.map((w) => w.name),
+        trigger_labels: triggerLabels,
+        in_progress_labels: [...this.inProgressLabels],
+        poll_interval_s: this.defaultWorkflow.config.poll_interval
       },
       "reconciler started"
     );
@@ -100,33 +105,42 @@ export class Reconciler {
     }, delayMs);
   }
 
-  private async runSingleScan(): Promise<void> {
-    const scanStartedAt = Date.now();
+  private matchWorkflow(issue: GitHubIssue): Workflow | null {
+    // Priority 1: trigger label match
+    for (const label of issue.labels) {
+      const w = this.triggerMap.get(label);
+      if (w) return w;
+    }
 
-    const readyIssues = await this.githubClient.listIssuesByLabel(
-      this.config.ready_label
-    );
-    const inProgressIssues = await this.githubClient.listIssuesByLabel(
-      this.config.in_progress_label
-    );
-
-    const merged = new Map<number, GitHubIssue>();
-    for (const issue of [...readyIssues, ...inProgressIssues]) {
-      const existing = merged.get(issue.number);
-      if (!existing) {
-        merged.set(issue.number, issue);
-      } else {
-        merged.set(issue.number, mergeIssue(existing, issue));
+    // Priority 2: in-progress label match (resume after restart)
+    for (const label of issue.labels) {
+      if (this.inProgressLabels.has(label)) {
+        return this.defaultWorkflow;
       }
     }
 
+    return null;
+  }
+
+  private async runSingleScan(): Promise<void> {
+    const scanStartedAt = Date.now();
+
+    const allIssues = await this.githubClient.listOpenIssues();
+
     let newTasks = 0;
     const submittedIssueNumbers: number[] = [];
-    for (const issue of merged.values()) {
+
+    for (const issue of allIssues) {
       if (this.dispatcher.isKnown(issue.number)) {
         continue;
       }
-      const accepted = this.dispatcher.submit(issue);
+
+      const workflow = this.matchWorkflow(issue);
+      if (!workflow) {
+        continue;
+      }
+
+      const accepted = this.dispatcher.submit(issue, workflow);
       if (accepted) {
         newTasks += 1;
         submittedIssueNumbers.push(issue.number);
@@ -134,15 +148,11 @@ export class Reconciler {
     }
 
     const currentIssue = this.dispatcher.getCurrentIssueNumber();
-    this.previousCurrentIssue = currentIssue;
-
     const nextDelayMs = currentIssue !== null ? BUSY_INTERVAL_MS : IDLE_INTERVAL_MS;
 
     this.logger.info(
       {
-        ready: readyIssues.length,
-        in_progress: inProgressIssues.length,
-        merged: merged.size,
+        total_issues: allIssues.length,
         new_tasks: newTasks,
         submitted: submittedIssueNumbers,
         current: currentIssue,
@@ -155,5 +165,4 @@ export class Reconciler {
 
     this.scheduleNext(nextDelayMs);
   }
-
 }
